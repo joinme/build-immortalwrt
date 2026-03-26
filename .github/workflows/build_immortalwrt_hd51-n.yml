@@ -208,10 +208,21 @@ jobs:
           CONFIG_PACKAGE_wpad=n
           CONFIG_PACKAGE_hostapd-common=n
           CONFIG
+            
+           # 验证 .config 存在
+          ls -la .config
+          head -20 .config
 
+         
       - name: Download packages
         run: |
           cd immortalwrt
+          
+          # 使用 defconfig 生成完整配置，避免 menuconfig
+          make defconfig
+          # 或者使用 oldconfig 非交互式
+          # yes "" | make oldconfig
+          
           make download -j8
 
       - name: Build firmware

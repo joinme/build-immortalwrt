@@ -1,0 +1,233 @@
+name: Build ImmortalWrt for H351-N (Based on LEDE)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt update
+          sudo apt install -y build-essential gawk unzip libncurses5-dev \
+            git file wget ccache python3 zlib1g-dev libssl-dev subversion \
+            gperf rsync
+
+      - name: Clone ImmortalWrt
+        run: |
+          git clone --depth=1 -b openwrt-23.05 https://github.com/immortalwrt/immortalwrt.git
+          cd immortalwrt
+
+      - name: Extract and adapt LEDE config
+        run: |
+          cd immortalwrt
+          
+          # 创建 H351-N DTS（基于 LEDE 适配）
+          mkdir -p target/linux/ramips/dts
+          cat > target/linux/ramips/dts/mt7620a_baimi_h351-n.dts << 'DTS'
+          /dts-v1/;
+
+          #include "mt7620a.dtsi"
+
+          #include <dt-bindings/gpio/gpio.h>
+          #include <dt-bindings/input/input.h>
+
+          / {
+              compatible = "100MI,HD51-N", "ralink,mt7620a-soc";
+              model = "100MI NETBOX HD51-N";
+
+              gpio-leds {
+                  compatible = "gpio-leds";
+
+                  wlan2g {
+                      label = "hd51-n:green:wlan2g";
+                      gpios = <&gpio3 0 GPIO_ACTIVE_LOW>;
+                  };
+
+                  usb {
+                      label = "hd51-n:green:usb";
+                      gpios = <&gpio0 11 GPIO_ACTIVE_LOW>;
+                  };
+              };
+
+              gpio-keys-polled {
+                  compatible = "gpio-keys-polled";
+                  #address-cells = <1>;
+                  #size-cells = <0>;
+                  poll-interval = <20>;
+                  reset {
+                      label = "reset";
+                      gpios = <&gpio0 13 GPIO_ACTIVE_LOW>;
+                      linux,code = <KEY_RESTART>;
+                  };
+              };
+          };
+
+          &gpio3 {
+              status = "okay";
+          };
+
+          &spi0 {
+              status = "okay";
+
+              m25p80@0 {
+                  #address-cells = <1>;
+                  #size-cells = <1>;
+                  compatible = "jedec,spi-nor";
+                  reg = <0>;
+                  spi-max-frequency = <10000000>;
+
+                  partition@0 {
+                      label = "u-boot";
+                      reg = <0x0 0x30000>;
+                  };
+
+                  partition@30000 {
+                      label = "u-boot-env";
+                      reg = <0x30000 0x10000>;
+                  };
+
+                  factory: partition@40000 {
+                      label = "factory";
+                      reg = <0x40000 0x10000>;
+                  };
+
+                  partition@50000 {
+                      label = "firmware";
+                      reg = <0x50000 0xfb0000>;
+                  };
+              };
+          };
+
+          &pinctrl {
+              state_default: pinctrl0 {
+                  gpio {
+                      ralink,group = "uartf", "wled";
+                      ralink,function = "gpio";
+                  };
+
+                  pa {
+                      ralink,group = "pa";
+                      ralink,function = "pa";
+                  };
+              };
+          };
+
+          &ethernet {
+              pinctrl-names = "default";
+              mtd-mac-address = <&factory 0x28>;
+              mediatek,portmap = "llllw";
+          };
+
+          &wmac {
+              ralink,mtd-eeprom = <&factory 0>;
+          };
+
+          &sdhci {
+              status = "okay";
+          };
+
+          &ehci {
+              status = "okay";
+          };
+
+          &ohci {
+              status = "okay";
+          };
+
+          DTS
+
+          # 添加镜像定义
+          cat >> target/linux/ramips/image/mt7620.mk << 'MK'
+          
+          define Device/baimi_h351-n
+            SOC := mt7620a
+            IMAGE_SIZE := 16064k
+            DEVICE_VENDOR := BaiMi
+            DEVICE_MODEL := H351-N
+            DEVICE_ALT0_VENDOR := BaiMi
+            DEVICE_ALT0_MODEL := HD51-N
+            DEVICE_PACKAGES := kmod-usb2 kmod-usb-ohci kmod-usb-printer p910nd kmod-sdhci-mt7620 kmod-usb-ledtrig-usbport \
+              kmod-leds-gpio kmod-gpio-button-hotplug
+            SUPPORTED_DEVICES += h351-n hd51-n baimi-h351-n
+          endef
+          TARGET_DEVICES += baimi_h351-n
+          MK
+
+      - name: Update feeds
+        run: |
+          cd immortalwrt
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+
+      - name: Configure for H351-N
+        run: |
+          cd immortalwrt
+          cat > .config << 'CONFIG'
+          CONFIG_TARGET_ramips=y
+          CONFIG_TARGET_ramips_mt7620=y
+          CONFIG_TARGET_ramips_mt7620_DEVICE_baimi_h351-n=y
+
+          # USB 打印支持
+          CONFIG_PACKAGE_kmod-usb2=y
+          CONFIG_PACKAGE_kmod-usb-ohci=y
+          CONFIG_PACKAGE_kmod-usb-printer=y
+          CONFIG_PACKAGE_p910nd=y
+          CONFIG_PACKAGE_luci-app-p910nd=y
+
+          # 基础 LUCI
+          CONFIG_PACKAGE_luci=y
+          CONFIG_PACKAGE_luci-theme-bootstrap=y
+          CONFIG_PACKAGE_luci-i18n-base-zh-cn=y
+
+          # 16MB Flash 精简（关键）
+          CONFIG_TARGET_SQUASHFS_BLOCK_SIZE=1024
+          CONFIG_PACKAGE_kmod-ipv6=n
+          CONFIG_PACKAGE_ipv6helper=n
+          CONFIG_PACKAGE_odhcp6c=n
+          CONFIG_PACKAGE_odhcpd-ipv6only=n
+          CONFIG_PACKAGE_ppp=n
+          CONFIG_PACKAGE_ppp-mod-pppoe=n
+          CONFIG_PACKAGE_kmod-ppp=n
+          CONFIG_PACKAGE_kmod-pppoe=n
+          CONFIG_PACKAGE_kmod-pppox=n
+          CONFIG_PACKAGE_firewall4=n
+          CONFIG_PACKAGE_kmod-nft-offload=n
+          CONFIG_PACKAGE_nftables-json=n
+          # 使用旧版 firewall
+          CONFIG_PACKAGE_firewall=y
+          CONFIG_PACKAGE_kmod-ipt-offload=y
+
+          # 禁用大体积组件
+          CONFIG_PACKAGE_wpad-basic-mbedtls=y
+          CONFIG_PACKAGE_wpad=n
+          CONFIG_PACKAGE_hostapd-common=n
+          CONFIG
+
+      - name: Download packages
+        run: |
+          cd immortalwrt
+          make download -j8
+
+      - name: Build firmware
+        run: |
+          cd immortalwrt
+          make -j$(nproc) 2>&1 | tee build.log
+          echo "=== Build result ==="
+          ls -lh bin/targets/ramips/mt7620/ || echo "No output"
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: immortalwrt-h351n
+          path: |
+            immortalwrt/bin/targets/ramips/mt7620/*.bin
+            immortalwrt/bin/targets/ramips/mt7620/*.trx
+            immortalwrt/bin/targets/ramips/mt7620/*.img
+          if-no-files-found: warn
